@@ -28,6 +28,30 @@ def fpc_fast(pos, gwtheta, gwphi):
     return fplus, fcross
 
 
+def fpc_cosmu_fast(pos, gwtheta, gwphi):
+    """Like fpc_fast, but also return Omega_hat . p_hat (the GW propagation
+    direction dotted with the pulsar direction), which fpc_fast computes
+    internally and discards. The pulsar-term retardation is
+    tau = L_p (1 + Omega_hat . p_hat)."""
+    x, y, z = pos
+
+    sin_phi = jnp.sin(gwphi)
+    cos_phi = jnp.cos(gwphi)
+    sin_theta = jnp.sin(gwtheta)
+    cos_theta = jnp.cos(gwtheta)
+
+    m_dot_pos = sin_phi * x - cos_phi * y
+    n_dot_pos = -cos_theta * cos_phi * x - cos_theta * sin_phi * y + sin_theta * z
+    omhat_dot_pos = -sin_theta * cos_phi * x - sin_theta * sin_phi * y - cos_theta * z
+
+    denom = 1.0 + omhat_dot_pos
+
+    fplus = 0.5 * (m_dot_pos**2 - n_dot_pos**2) / denom
+    fcross = (m_dot_pos * n_dot_pos) / denom
+
+    return fplus, fcross, omhat_dot_pos
+
+
 def makedelay_binary(pulsarterm=True):
     def delay_binary(toas, pos, log10_h0, log10_f0, ra, sindec, cosinc, psi, phi_earth, phi_psr):
         """BBH residuals from Ellis et. al 2012, 2013"""
@@ -278,3 +302,149 @@ def makefourier_binary(pulsarterm=True):
         fourier_binary = functools.partial(fourier_binary, phi_psr=jnp.nan)
 
     return fourier_binary
+
+
+def makedelay_binary_pn(pulsarterm='phase', pn_order=4, spin=False,
+                        q_search=False, amplitude='h0', niter=3,
+                        tref=86400.0 * 51544.5):
+    """Factory for a post-Newtonian CW delay: a PN-accurate sibling of
+    makedelay_binary (Zheng, Becsy & Mingarelli 2026, arXiv:2604.21010).
+
+    The binary's frequency/phase evolution is modelled through 2PN (TaylorT2,
+    vendored kernel in ``discovery.pn``), so the pulsar term is retarded by
+    tau = L_p (1 + Omega_hat . p_hat) and carries the accumulated PN phase --
+    this is the first model in discovery to use ``psr.pdist``. Options are
+    frozen at build time; the closure's free arguments become sampled
+    parameters via ``signals.makedelay``:
+
+    ==============  =====================================================
+    always          ``log10_mc`` [Msun], ``log10_f0`` [Hz, GW, at tref],
+                    ``ra``, ``sindec``, ``cosinc``, ``psi``, ``phi_earth``
+    amplitude       ``log10_h0`` ('h0') or ``log10_dl`` [Mpc] ('dl')
+    q_search=True   ``q`` = m2/m1 in (0, 1]  (else frozen 1.0)
+    spin=True       ``beta_so`` (effective 1.5PN spin-orbit; else 0.0)
+    pulsarterm      'phase': ``p_dist`` + ``phi_psr``; 'coherent':
+                    ``p_dist``; False: neither
+    ==============  =====================================================
+
+    Pulsar-term modes: ``'phase'`` (default) samples a free per-pulsar GW
+    phase ``phi_psr`` plus the distance offset ``p_dist`` ~ N(0,1) against the
+    catalog ``pdist = [mean, sigma]`` kpc (smooth, NUTS-friendly; the distance
+    still sets the retarded frequency f_P). ``'coherent'`` derives the phase
+    from the distance -- for anchor pulsars (sigma_d < c/(2 pi f)) this makes
+    the accumulated PN cycles observable; for non-anchors it makes p_dist
+    multimodal, so prefer 'phase' there. At ``pn_order=0`` the model reduces
+    to enterprise_extensions cw_delay(evolve=True) exactly (cross-code tests
+    in pulsarterm_physics). Phases are GW phases in [0, 2pi); missing or
+    non-positive ``pdist`` entries fall back to [1.0, 0.2] kpc.
+    """
+    from . import pn
+
+    if pulsarterm not in (False, 'phase', 'coherent'):
+        raise ValueError("pulsarterm must be False, 'phase', or 'coherent'")
+    if amplitude not in ('h0', 'dl'):
+        raise ValueError("amplitude must be 'h0' or 'dl'")
+    if pn_order not in (0, 2, 3, 4):
+        raise ValueError("pn_order must be 0, 2, 3, or 4")
+
+    kpc_s = const.kpc / const.c
+    mpc_s = const.Mpc / const.c
+
+    def delay_binary_pn(toas, pos, pdist,
+                        log10_mc, q, beta_so, log10_f0,
+                        log10_h0, log10_dl,
+                        ra, sindec, cosinc, psi, phi_earth,
+                        p_dist, phi_psr):
+        # geometry (house convention: gwtheta = pi/2 - dec, gwphi = ra)
+        gwtheta = 0.5 * jnp.pi - jnp.arcsin(sindec)
+        fplus, fcross, omhat_dot_p = fpc_cosmu_fast(pos, gwtheta, ra)
+
+        # source
+        mc = 10.0 ** log10_mc * const.Tsun
+        fgw = 10.0 ** log10_f0
+        eta = q / (1.0 + q) ** 2
+        M_s = mc / eta ** 0.6
+        coeffs = pn.pn_coefficients_from_eta(eta, beta_so, 0.0)
+        t2 = coeffs.tau_2 if pn_order >= 2 else 0.0
+        t3 = coeffs.tau_3 if pn_order >= 3 else 0.0
+        t4 = coeffs.tau_4 if pn_order >= 4 else 0.0
+        p2 = coeffs.phi_2 if pn_order >= 2 else 0.0
+        p3 = coeffs.phi_3 if pn_order >= 3 else 0.0
+        p4 = coeffs.phi_4 if pn_order >= 4 else 0.0
+
+        inc = jnp.arccos(cosinc)
+        if amplitude == 'h0':
+            dist = (2.0 * mc ** (5.0 / 3.0) * (jnp.pi * fgw) ** (2.0 / 3.0)
+                    / 10.0 ** log10_h0)
+        else:
+            dist = 10.0 ** log10_dl * mpc_s
+
+        w0 = jnp.pi * fgw
+        v_E = (M_s * w0) ** (1.0 / 3.0)
+
+        def phase_from(v_ref, v):
+            # accumulated ORBITAL phase between epochs: pi (N(v_ref) - N(v))
+            return jnp.pi * (pn.gw_cycles(v_ref, eta, p2, p3, p4)
+                             - pn.gw_cycles(v, eta, p2, p3, p4))
+
+        ts = toas - tref
+
+        # Earth term
+        v_e = pn.velocity_at_elapsed(v_E, ts, M_s, eta, t2, t3, t4,
+                                     n_iter=niter)
+        omega = v_e ** 3 / M_s
+        phase = 0.5 * phi_earth + phase_from(v_E, v_e)   # orbital
+
+        At = -0.5 * jnp.sin(2.0 * phase) * (3.0 + jnp.cos(2.0 * inc))
+        Bt = 2.0 * jnp.cos(2.0 * phase) * jnp.cos(inc)
+        alpha = mc ** (5.0 / 3.0) / (dist * omega ** (1.0 / 3.0))
+        rplus = alpha * (-At * jnp.cos(2.0 * psi) + Bt * jnp.sin(2.0 * psi))
+        rcross = alpha * (At * jnp.sin(2.0 * psi) + Bt * jnp.cos(2.0 * psi))
+
+        if pulsarterm is False:
+            return -fplus * rplus - fcross * rcross
+
+        # pulsar term, retarded by tau = L_p (1 + Om.p)
+        pd = jnp.atleast_1d(pdist)
+        # shape is static under jit; a scalar pdist (some fake pulsars) means
+        # "mean only" -> default 0.2 kpc sigma
+        sig_raw = pd[1] if pd.shape[0] > 1 else 0.2
+        L_mean = jnp.where(pd[0] > 0.0, pd[0], 1.0)   # kpc
+        L_sig = jnp.where(sig_raw > 0.0, sig_raw, 0.2)  # kpc
+        L_p = (L_mean + L_sig * p_dist) * kpc_s
+        tau = L_p * (1.0 + omhat_dot_p)
+
+        v_p = pn.velocity_at_elapsed(v_E, ts - tau, M_s, eta, t2, t3, t4,
+                                     n_iter=niter)
+        omega_p = v_p ** 3 / M_s
+        if pulsarterm == 'coherent':
+            phase_p = 0.5 * phi_earth + phase_from(v_E, v_p)
+        else:  # 'phase': free GW phase referenced to the retarded epoch
+            v_p0 = pn.velocity_at_elapsed(v_E, -tau, M_s, eta, t2, t3, t4,
+                                          n_iter=niter)
+            phase_p = 0.5 * phi_psr + phase_from(v_p0, v_p)
+
+        At_p = -0.5 * jnp.sin(2.0 * phase_p) * (3.0 + jnp.cos(2.0 * inc))
+        Bt_p = 2.0 * jnp.cos(2.0 * phase_p) * jnp.cos(inc)
+        alpha_p = mc ** (5.0 / 3.0) / (dist * omega_p ** (1.0 / 3.0))
+        rplus_p = alpha_p * (-At_p * jnp.cos(2.0 * psi)
+                             + Bt_p * jnp.sin(2.0 * psi))
+        rcross_p = alpha_p * (At_p * jnp.sin(2.0 * psi)
+                              + Bt_p * jnp.cos(2.0 * psi))
+
+        return fplus * (rplus_p - rplus) + fcross * (rcross_p - rcross)
+
+    # freeze non-sampled arguments (house pattern: keyword-bound partial args
+    # land in kwonlydefaults and are excluded by makedelay's argspec scan)
+    frozen = {}
+    if not q_search:
+        frozen['q'] = 1.0
+    if not spin:
+        frozen['beta_so'] = 0.0
+    frozen['log10_dl' if amplitude == 'h0' else 'log10_h0'] = None
+    if pulsarterm is False:
+        frozen['p_dist'] = 0.0
+        frozen['phi_psr'] = 0.0
+    elif pulsarterm == 'coherent':
+        frozen['phi_psr'] = 0.0
+    return functools.partial(delay_binary_pn, **frozen)
