@@ -16,6 +16,24 @@ def uniform(par, a, b):
     return logpriorfunc
 
 
+def normal(par, mu, sigma):
+    """Gaussian log-prior. Selected by a priordict value {"norm": (mu, sigma)}
+    (e.g. the standardized pulsar-distance offset cw_p_dist ~ N(0,1), whose
+    physical distance is pdist[0] + pdist[1]*p_dist against the catalog)."""
+    def logpriorfunc(params):
+        x = params[par]
+        return matrix.jnp.sum(-0.5 * ((x - mu) / sigma) ** 2
+                              - matrix.jnp.log(sigma)
+                              - 0.5 * matrix.jnp.log(2.0 * matrix.jnp.pi))
+
+    return logpriorfunc
+
+
+def _isnorm(range):
+    """True if a priordict value selects a normal prior: {"norm": (mu, sigma)}."""
+    return isinstance(range, dict) and "norm" in range
+
+
 priordict_standard = {
     "(.*_)?efac": [0.1, 10],
     "(.*_)?t2equad": [-8.5, -5],
@@ -58,7 +76,13 @@ priordict_standard = {
     "cw_log10_f0": [-9.0, -7.0],
     "cw_log10_h0": [-18.0, -11.0],
     "cw_phi_earth": [0., 2*np.pi],
-    "(.*_)?cw_phi_psr": [0., 2*np.pi]
+    "(.*_)?cw_phi_psr": [0., 2*np.pi],
+    # PN CW model (makedelay_binary_pn)
+    "cw_log10_mc": [7.0, 10.0],
+    "cw_q": [0.1, 1.0],
+    "cw_beta_so": [-9.5, 9.5],
+    "cw_log10_dl": [-2.0, 4.0],
+    "(.*_)?cw_p_dist": {"norm": (0.0, 1.0)},
 }
 
 def getprior_uniform(par, priordict={}):
@@ -77,7 +101,10 @@ def makelogprior_uniform(params, priordict={}):
     for par in params:
         for parname, range in priordict.items():
             if re.match(parname, par):
-                priors.append(uniform(par, *range))
+                if _isnorm(range):
+                    priors.append(normal(par, *range["norm"]))
+                else:
+                    priors.append(uniform(par, *range))
                 break
 
     def logprior(params):
@@ -110,6 +137,13 @@ def makelogtransform_uniform(func, priordict={}):
                 break
         else:
             raise KeyError(f"No known prior for {par}.")
+
+        if _isnorm(therange):
+            raise NotImplementedError(
+                f"{par}: normal priors are handled by makelogprior_uniform and "
+                "the direct numpyro path (samplers.numpyro.makemodel), not by "
+                "the uniform transform; override with a [a, b] range to force "
+                "a uniform treatment here.")
 
         if '(' in par:
             root = par[:par.index('(')]
@@ -237,7 +271,17 @@ def sample_uniform(params, priordict={}, n=1, fail=True):
     for par in params:
         for parname, range in priordict.items():
             if parname == par or re.match(parname, par):
-                if par.endswith(")"):
+                if _isnorm(range):
+                    mu, sigma = range["norm"]
+                    if par.endswith(")"):
+                        size = int(par[par.index("(") + 1 : -1])
+                        sample[par] = np.random.normal(
+                            mu, sigma, size=size if n == 1 else (n, size))
+                    else:
+                        sample[par] = (np.random.normal(mu, sigma)
+                                       if n == 1
+                                       else np.random.normal(mu, sigma, size=n))
+                elif par.endswith(")"):
                     size = int(par[par.index("(") + 1 : -1])
                     sample[par] = (
                         np.random.uniform(*range, size=size)

@@ -31,8 +31,14 @@ def makemodel_transformed(mylogl, transform=prior.makelogtransform_uniform, prio
 
 def makemodel(mylogl, priordict={}):
     def numpyro_model():
-        logl = mylogl({par: numpyro.sample(par, dist.Uniform(*prior.getprior_uniform(par, priordict)))
-                       for par in mylogl.params})
+        pars = {}
+        for par in mylogl.params:
+            pr = prior.getprior_uniform(par, priordict)
+            if isinstance(pr, dict) and "norm" in pr:
+                pars[par] = numpyro.sample(par, dist.Normal(*pr["norm"]))
+            else:
+                pars[par] = numpyro.sample(par, dist.Uniform(*pr))
+        logl = mylogl(pars)
 
         numpyro.factor('logl', logl)
     numpyro_model.to_df = lambda chain: pd.DataFrame(chain)
