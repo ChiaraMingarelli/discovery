@@ -3,6 +3,54 @@
 
 [Sphinx Documentation is here](https://nanograv.github.io/discovery/). The old README user guide is below as well.
 
+---
+
+## This fork: post-Newtonian continuous-wave models
+
+> Development fork of [nanograv/discovery](https://github.com/nanograv/discovery)
+> (Chiara Mingarelli). Upstream PRs are assembled from
+> [`pn-cw-integration`](../../tree/pn-cw-integration) once proven; `main`
+> tracks upstream unchanged. Sibling fork:
+> [enterprise_extensions](https://github.com/ChiaraMingarelli/enterprise_extensions)
+> carries the same physics for the enterprise stack.
+
+PN-accurate continuous-wave models for supermassive-black-hole-binary
+searches, from the [`pulsarterm_physics`](https://github.com/ChiaraMingarelli/pulsarterm_physics)
+package accompanying Zheng, Bécsy & Mingarelli (2026,
+[arXiv:2604.21010](https://arxiv.org/abs/2604.21010)):
+
+```python
+from discovery.deterministic import makedelay_binary_pn      # drop-in beside makedelay_binary
+from discovery.models.cw_pn import makemodel_cw_pn           # full model + anchor tiering
+
+gl = makemodel_cw_pn(psrs, pn_order=4, spin=True)            # 'phase'/'coherent' per pulsar
+gl.pn_anchor_info                                            # the per-pulsar decision
+```
+
+The binary's evolution is modelled through 2PN (TaylorT2), so the pulsar term
+is retarded by `tau = L_p (1 + Om.p)` and carries the accumulated PN phase —
+the first model in discovery to use `psr.pdist`, which enters through a
+physical `N(0,1)` distance offset (normal priors are a small fork addition to
+`prior.py`). Everything is a pure jax closure: jit/vmap/grad-safe, exact
+`makedelay_binary`-style plumbing, and at `pn_order=0` it reproduces
+`enterprise_extensions.cw_delay(evolve=True)` bit-for-bit (cross-code keystone
+tests live in `pulsarterm_physics`).
+
+**Start here:** [`examples/cw_pn_demo.ipynb`](examples/cw_pn_demo.ipynb) — an
+executed walkthrough on a fixed simulated 50-pulsar dataset (NG15-like GWB at
+`A = 2.1e-15` plus one GWB-strength CW at 20 nHz, ground truth included):
+waveforms and gradients at the injection truth, a detection contrast between
+the paired datasets, and a targeted NUTS search recovering the injection.
+The datasets ship with `pulsarterm_physics` (`data/sim`, seeded and fixed).
+
+Also on this branch: a vendored, *generated* PN kernel
+([`src/discovery/pn.py`](src/discovery/pn.py), regenerate-and-diff staleness
+tests in both repos), and a compatibility fix for modern scipy/jax
+(`cho_factor`'s `lower` flag). Tests: `tests/test_cw_pn.py` (needs
+`pulsarterm_physics` for the staleness/parity cases; skips them otherwise).
+
+---
+
 <img src="discovery.png" alt="Logo" width="300" align="left" style="margin-right: 20px;"/>
 
 _Discovery_ is a next-generation pulsar-timing-array data-analysis package, _built for speed_ on a [JAX](https://jax.readthedocs.io/en/latest/) backend that supports GPU execution and autodifferentiation.
