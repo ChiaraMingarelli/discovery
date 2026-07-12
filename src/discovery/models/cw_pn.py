@@ -30,16 +30,18 @@ def phase_coherence_threshold_pc(f_ref):
 
 def makemodel_cw_pn(psrs, anchors=None, f_ref=1e-8, pn_order=4, spin=False,
                     q_search=False, amplitude='h0', niter=3,
-                    tref=86400.0 * 51544.5, name='cw'):
+                    tref=86400.0 * 51544.5, name='cw', rn_components=30):
     """PN CW model over ``psrs`` with the per-pulsar anchor decision.
 
     Source parameters (``cw_log10_mc``, ``cw_log10_f0``, sky, ``cw_beta_so``
     if ``spin``, ``cw_q`` if ``q_search``, ...) are shared across pulsars;
     ``{psr}_cw_p_dist`` (and ``{psr}_cw_phi_psr`` for non-anchors) are
     per-pulsar. White noise uses each pulsar's ``noisedict`` when present,
-    else the simple measurement noise. Returns a
-    :class:`likelihood.GlobalLikelihood` with ``pn_anchor_info`` and
-    ``pn_anchor_f_ref`` attached.
+    else the simple measurement noise; each pulsar also gets a power-law
+    red-noise Fourier GP with ``rn_components`` modes (0 disables it) —
+    intrinsic red noise or an unmodelled GWB otherwise biases the CW.
+    Returns a :class:`likelihood.GlobalLikelihood` with ``pn_anchor_info``
+    and ``pn_anchor_f_ref`` attached.
     """
     shared = ['log10_mc', 'q', 'beta_so', 'log10_f0',
               'log10_h0' if amplitude == 'h0' else 'log10_dl',
@@ -65,12 +67,17 @@ def makemodel_cw_pn(psrs, anchors=None, f_ref=1e-8, pn_order=4, spin=False,
         noise = (signals.makenoise_measurement(psr, noisedict) if noisedict
                  else signals.makenoise_measurement_simple(psr))
 
-        psls.append(likelihood.PulsarLikelihood([
+        parts = [
             psr.residuals,
             noise,
             signals.makegp_timing(psr, svd=True),
             signals.makedelay(psr, delay, common=common, name=name),
-        ]))
+        ]
+        if rn_components:
+            parts.append(signals.makegp_fourier(psr, signals.powerlaw,
+                                                rn_components,
+                                                name='rednoise'))
+        psls.append(likelihood.PulsarLikelihood(parts))
 
     gl = likelihood.GlobalLikelihood(psls)
     gl.pn_anchor_info = classification

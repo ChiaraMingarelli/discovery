@@ -200,6 +200,7 @@ def test_makemodel_cw_pn(psr, psr2):
     for p in psrs:
         assert f'{p.name}_cw_p_dist' in names
         assert f'{p.name}_cw_phi_psr' in names
+        assert f'{p.name}_rednoise_log10_A' in names   # per-psr red noise GP
     for shared in ('cw_log10_mc', 'cw_beta_so', 'cw_q', 'cw_log10_f0'):
         assert shared in names
 
