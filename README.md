@@ -37,11 +37,14 @@ physical `N(0,1)` distance offset (normal priors are a small fork addition to
 tests live in `pulsarterm_physics`).
 
 **Start here:** [`examples/cw_pn_demo.ipynb`](examples/cw_pn_demo.ipynb) — an
-executed walkthrough on a fixed simulated 50-pulsar dataset (NG15-like GWB at
-`A = 2.1e-15` plus one GWB-strength CW at 20 nHz, ground truth included):
-waveforms and gradients at the injection truth, a detection contrast between
-the paired datasets, and a targeted NUTS search recovering the injection.
-The datasets ship with `pulsarterm_physics` (`data/sim`, seeded and fixed).
+executed walkthrough on fixed simulated 50-pulsar datasets (NG15-like GWB at
+`A = 2.1e-15`, a GWB-strength CW at 20 nHz, and a 5× positive control; ground
+truth included): waveforms and gradients at the injection truth, the
+paired-dataset detection statistic (the GWB realization cancels in the scan
+difference), targeted NUTS at threshold and above it, and an exact accounting
+of what coherent pulsar terms are worth (~2× in matched SNR², and why anchor
+distances are the price). The datasets ship with `pulsarterm_physics`
+(`data/sim`, seeded and fixed).
 
 Also on this branch: a vendored, *generated* PN kernel
 ([`src/discovery/pn.py`](src/discovery/pn.py), regenerate-and-diff staleness
