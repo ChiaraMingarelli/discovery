@@ -883,7 +883,10 @@ class WoodburyKernel_novar(ConstantKernel):
         FtNmF = F.T @ self.NmF
 
         Pinv, ldP = P.inv()
-        self.cf = sp.linalg.cho_factor(Pinv + FtNmF)
+        _cf, _lower = sp.linalg.cho_factor(Pinv + FtNmF)
+        # scipy >= 1.18 returns `lower` as a 0-d ndarray; jax.scipy's cho_solve
+        # treats it as a static (hashable) argument, so coerce to a Python bool
+        self.cf = (_cf, bool(_lower))
         self.ld = ldN + ldP + 2.0 * np.logdet(np.diag(self.cf[0]))
 
         self.params = []
